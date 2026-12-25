@@ -1,0 +1,11 @@
+{
+  "id": "com.example.memotasks",
+  "name": "MemoTasks",
+  "version": 4,
+  "abi_version": 256,
+  "provides": {
+    "protocols": [
+      { "id": "gm.memo-tasks", "version": "1.0" }
+    ]
+  }
+}

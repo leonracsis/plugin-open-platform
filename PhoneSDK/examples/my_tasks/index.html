@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>MemoTasks Library</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><p>MEMOMIND TASKS</p><h1>MemoTasks Library</h1><p>Offline task viewer and local JSON import</p></header>
+    <section>
+      <label for="provider">Active provider</label>
+      <select id="provider"></select>
+      <p id="provider-note"></p>
+      <p id="sync-time"></p>
+      <button id="send" type="button">Send active tasks to glasses</button>
+      <p id="status" role="status">Loading sample tasks…</p>
+    </section>
+    <section><h2>Tasks</h2><ol id="tasks"></ol></section>
+    <section>
+      <h2>Local JSON import</h2>
+      <p>Paste a Local JSON task list. Reimporting the same provider, list, and task IDs updates records without duplicates.</p>
+      <textarea id="json" rows="8" spellcheck="false" aria-label="Task JSON"></textarea>
+      <div class="actions"><button id="import" type="button">Import local JSON</button><button id="restore" type="button">Merge backup</button><button id="export" type="button">Export backup JSON</button></div>
+      <p>Copy the exported JSON from the text box to keep a backup or migrate it.</p>
+    </section>
+  </main>
+  <script type="module" src="./plugin.js"></script>
+</body>
+</html>

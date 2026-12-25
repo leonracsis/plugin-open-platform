@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "providerId": "local-json",
+  "listId": "sample-list",
+  "tasks": [
+    { "sourceId": "sample-1", "title": "Review project notes", "dueDate": "2027-01-03", "status": "notStarted" },
+    { "sourceId": "sample-2", "title": "Send weekly update", "dueDate": "2027-01-05", "status": "inProgress" },
+    { "sourceId": "sample-3", "title": "Plan weekend walk", "dueDate": null, "status": "completed" }
+  ]
+}
