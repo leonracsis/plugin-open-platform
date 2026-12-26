@@ -9,7 +9,7 @@
 </head>
 <body>
   <main>
-    <header><p class="eyebrow">MEMOMIND · STUDIO PROTOTYPE</p><h1>MemoTranslate</h1><p>Push to talk · sample translation</p></header>
+    <header><p class="eyebrow">MEMOMIND · STUDIO PROTOTYPE</p><h1>MemoTranslate</h1><p>Push to talk · Google Local or Simulation</p></header>
     <section class="settings">
       <label>Source language<select id="source"></select></label>
       <button id="swap" type="button">⇄ Swap direction</button>
@@ -32,7 +32,7 @@
       <p id="playback">Playback: idle</p>
       <p id="notice" role="status">Checking MemoMind capabilities…</p>
       <p id="translation-error" role="alert"></p>
-      <h2>Original <small>simulated recognition</small></h2><p id="original">—</p>
+      <h2>Original <small id="recognition-kind">simulated recognition</small></h2><p id="original">—</p>
       <h2>Translation <small id="translation-kind">simulated translation</small></h2><p id="translated">—</p>
     </section>
     <section class="actions">

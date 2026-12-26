@@ -4,6 +4,11 @@ This Glass plugin is the dedicated subtitle companion for
 `PhoneSDK/examples/my_translate`. It uses the public LVGL Host API and a
 versioned custom application-message protocol. The phone owns audio capture
 and all translation data; the Glass plugin never receives credentials or audio.
+The 1.1 protocol adds provider, recognition outcome, translation outcome, and
+processing phase to version-2 state packets. Captions identify Google Speech-to-Text
+and Google Translate only after their respective successful operations. Simulation
+and failed operations have separate captions. Version-1 state packets from an older
+phone remain readable as simulated results; button controls and ACKs remain version 1.
 
 On a 600×350 GRAY_4 display, the layout uses the Host font line height,
 explicit zero-padding labels, a two-line original preview, and a taller

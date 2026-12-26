@@ -1,6 +1,7 @@
-import { createGMPlugin } from './vendor/gm-plugin-web-sdk.esm.js';
+import { createGMPlugin, opusRecordingToOgg } from './vendor/gm-plugin-web-sdk.esm.js';
 import { LANGUAGES, validPair } from './languages.js';
-import { createGoogleLocalTranslation, createSpeechEngine,
+import { createGoogleLocalRecognition, createGoogleLocalTranslation, createSingleFlight, createSpeechEngine,
+  processGoogleLocalRecording,
   simulatedRecognition, simulatedTranslation } from './engines.js';
 import { ACK_CHANNEL, ACTION, STATE_CHANNEL,
   decodeAck, decodeControl, encodeAck, encodeState } from './protocol.js';
@@ -9,14 +10,18 @@ import { createStateSync } from './state-sync.js';
 const gm = createGMPlugin();
 const speech = createSpeechEngine();
 const googleLocalTranslation = createGoogleLocalTranslation();
+const googleLocalRecognition = createGoogleLocalRecognition(opusRecordingToOgg);
+const processGoogleRecording = createSingleFlight(processGoogleLocalRecording);
 const $ = (id) => document.getElementById(id);
 const storageKey = 'memo-translate-preferences-v1';
 const state = { source: 'es', target: 'en', mode: 'listen', provider: 'simulation', micPreference: 'automatic',
-  mic: 'none', status: 'ready', original: '', translated: '', translationError: '' };
+  mic: 'none', status: 'ready', phase: 'Ready', recognitionResult: 'none', translationResult: 'none',
+  original: '', translated: '', translationError: '' };
 let bridgeReady = false;
 let connected = false;
 let audioAvailable = false;
 let opening = false;
+let processing = false;
 let session = null;
 let captureAbort = null;
 let translationAbort = null;
@@ -44,20 +49,26 @@ function render() {
   $('mode').textContent = `Mode: ${state.mode === 'listen' ? 'Listen' : 'Respond'}`;
   $('active-mic').textContent = `Active microphone: ${state.mic}`;
   $('recording').textContent = `Recording: ${opening ? 'opening' : session ? 'capturing Opus' : 'idle'}`;
-  $('translation').textContent = `Translation: ${state.status === 'translating' ? 'working' :
-    state.provider === 'google-local' ? 'Google Local' : 'simulated sample engine'}`;
-  $('translation-kind').textContent = state.provider === 'google-local' ? 'Google Local' : 'simulated translation';
+  $('translation').textContent = `Status: ${state.phase}`;
+  $('recognition-kind').textContent = state.recognitionResult === 'google' ? 'Google Speech-to-Text'
+    : state.recognitionResult === 'error' ? 'recognition error'
+      : state.recognitionResult === 'simulated' || state.provider === 'simulation'
+        ? 'simulated recognition' : 'pending';
+  $('translation-kind').textContent = state.translationResult === 'google' ? 'Google Translate'
+    : state.translationResult === 'error' ? 'translation error'
+      : state.translationResult === 'simulated' || state.provider === 'simulation'
+        ? 'simulated translation' : 'pending';
   $('translation-error').textContent = state.translationError;
   $('original').textContent = state.original || '—';
   $('translated').textContent = state.translated || '—';
   $('speak').disabled = $('repeat').disabled = !state.translated || state.mode !== 'respond' || state.status === 'error';
   $('stop').disabled = !opening && !session;
-  $('listen').disabled = $('respond').disabled = opening || Boolean(session);
-  $('demo-listen').disabled = $('demo-respond').disabled = opening || Boolean(session);
-  $('swap').disabled = opening || Boolean(session);
-  $('source').disabled = $('target').disabled = opening || Boolean(session);
-  $('mic').disabled = opening || Boolean(session);
-  $('provider').disabled = opening || Boolean(session);
+  $('listen').disabled = $('respond').disabled = opening || Boolean(session) || processing;
+  $('demo-listen').disabled = $('demo-respond').disabled = opening || Boolean(session) || processing;
+  $('swap').disabled = opening || Boolean(session) || processing;
+  $('source').disabled = $('target').disabled = opening || Boolean(session) || processing;
+  $('mic').disabled = opening || Boolean(session) || processing;
+  $('provider').disabled = opening || Boolean(session) || processing;
 }
 
 function sendState(force = false) {
@@ -72,7 +83,8 @@ function update(next = {}) {
 }
 
 function showError(message) {
-  update({ status: 'error', translated: message, translationError: '' });
+  update({ status: 'error', phase: 'Error', recognitionResult: 'error',
+    translated: message, translationError: '' });
   notice(message);
 }
 
@@ -92,9 +104,10 @@ async function savePreferences() {
 }
 
 function swapDirection() {
-  if (opening || session) return;
+  if (opening || session || processing) return;
   invalidateTranslation();
-  update({ source: state.target, target: state.source, status: 'ready', original: '', translated: '', translationError: '' });
+  update({ source: state.target, target: state.source, status: 'ready', phase: 'Ready',
+    recognitionResult: 'none', translationResult: 'none', original: '', translated: '', translationError: '' });
   void savePreferences();
 }
 
@@ -102,26 +115,32 @@ function chooseMode(mode) {
   if (mode !== state.mode) {
     invalidateTranslation();
     update({ mode, source: state.target, target: state.source,
-      status: 'ready', original: '', translated: '', translationError: '' });
+      status: 'ready', phase: 'Ready', recognitionResult: 'none', translationResult: 'none',
+      original: '', translated: '', translationError: '' });
     void savePreferences();
   }
 }
 
 async function showSample(mode, reason = 'Demo sample', mic = 'simulated') {
+  if (processing && mic !== 'glasses') return;
+  const ownsProcessing = !processing;
+  processing = true;
   const token = generation;
   const { source, target, provider } = state;
   const abort = new AbortController();
   translationAbort = abort;
-  update({ status: 'translating', mic, translated: '', translationError: '' });
+  update({ status: 'translating', phase: 'Translating', recognitionResult: 'none',
+    translationResult: 'none', mic, translated: '', translationError: '' });
   try {
     const recognized = await simulatedRecognition.recognize({ mode, source });
     if (token !== generation || stopped) return;
-    update({ original: recognized.text });
+    update({ original: recognized.text, recognitionResult: 'simulated' });
     const translated = provider === 'google-local'
       ? await googleLocalTranslation.translate({ text: recognized.text, source, target, signal: abort.signal })
       : await simulatedTranslation.translate({ mode, source, target });
     if (token !== generation || stopped) return;
-    update({ translated: translated.text, status: 'translated' });
+    update({ translated: translated.text, status: 'translated', phase: 'Complete',
+      translationResult: provider === 'google-local' ? 'google' : 'simulated' });
     notice(provider === 'google-local'
       ? `${reason}. Recognition is simulated; Google Local translated the sample text.`
       : `${reason}. Recognition and translation are simulated; no cloud service was called.`);
@@ -129,10 +148,21 @@ async function showSample(mode, reason = 'Demo sample', mic = 'simulated') {
     if (token !== generation || stopped) return;
     const message = error.message || String(error);
     if (provider === 'google-local') {
-      update({ status: 'error', translated: '', translationError: message });
+      update({ status: 'error', phase: 'Error', translated: '', translationError: message,
+        recognitionResult: state.recognitionResult === 'simulated' ? 'simulated' : 'error',
+        translationResult: state.recognitionResult === 'simulated' ? 'error' : 'none' });
       notice(message);
-    } else showError(message);
-  } finally { if (translationAbort === abort) translationAbort = null; }
+    } else {
+      update({ status: 'error', phase: 'Error', translated: message, translationError: '',
+        recognitionResult: state.recognitionResult === 'simulated' ? 'simulated' : 'error',
+        translationResult: state.recognitionResult === 'simulated' ? 'error' : 'none' });
+      notice(message);
+    }
+  } finally {
+    if (translationAbort === abort) translationAbort = null;
+    if (ownsProcessing) processing = false;
+    if (!stopped) render();
+  }
 }
 
 async function stopCapture(reason = 'user') {
@@ -140,42 +170,77 @@ async function stopCapture(reason = 'user') {
     captureAbort?.abort();
     generation += 1;
     opening = false;
-    update({ status: 'ready' });
+    update({ status: 'ready', phase: 'Ready' });
     notice('Capture opening cancelled.');
     return;
   }
   if (!session) return;
   const active = session;
   session = null;
+  processing = true;
+  const token = generation;
+  const { mode, source, target, provider } = state;
+  const abort = new AbortController();
+  translationAbort = abort;
   clearTimeout(captureTimer);
-  update({ status: 'translating' });
+  update({ status: 'translating', phase: 'Processing audio' });
   try {
     const result = await active.stop();
+    if (token !== generation || stopped) return;
     if (['device disconnected', 'runtime stopped', 'host error'].includes(reason)) {
       update({ mic: 'none' });
-      showError(`Capture cancelled: ${reason}. No sample was generated from this recording.`);
+      showError(`Capture cancelled: ${reason}.`);
       return;
     }
-    if (stopped || result.frameCount < 1) {
-      if (!stopped) showError('No audio frames received. Try again.');
+    if (result.frameCount < 1 || !result.frameLengths?.length || !result.data?.byteLength) {
+      showError('No audio frames received. Try again.');
       return;
     }
-    await showSample(state.mode, `Captured ${result.frameCount} Opus frames (${reason})`, 'glasses');
+    if (provider === 'simulation') {
+      await showSample(mode, `Captured ${result.frameCount} Opus frames (${reason})`, 'glasses');
+      return;
+    }
+    update({ recognitionResult: 'none', translationResult: 'none', translated: '', translationError: '' });
+    const translated = await processGoogleRecording({ recording: result, source, target,
+      signal: abort.signal, recognition: googleLocalRecognition, translation: googleLocalTranslation,
+      onPhase: (phase) => { if (token === generation && !stopped) update({ phase }); },
+      onTranscript: (original) => {
+        if (token === generation && !stopped) update({ original, recognitionResult: 'google' });
+      },
+    });
+    if (token !== generation || stopped) return;
+    update({ translated, status: 'translated', phase: 'Complete', translationResult: 'google' });
+    notice(`Google Local transcribed and translated ${result.frameCount} Opus frames.`);
   } catch (error) {
-    if (!stopped) showError(`Capture stopped with error: ${error.message || error}`);
-  } finally { captureAbort = null; render(); }
+    if (token === generation && !stopped) {
+      const message = provider === 'google-local'
+        ? error.message || String(error) : `Capture stopped with error: ${error.message || error}`;
+      if (provider === 'google-local') {
+        update({ status: 'error', phase: 'Error', translated: '', translationError: message,
+          recognitionResult: state.recognitionResult === 'google' ? 'google' : 'error',
+          translationResult: state.recognitionResult === 'google' ? 'error' : 'none' });
+        notice(message);
+      } else showError(message);
+    }
+  } finally {
+    if (translationAbort === abort) translationAbort = null;
+    processing = false;
+    captureAbort = null;
+    if (!stopped) render();
+  }
 }
 
 async function begin(mode) {
-  if (opening || session || stopped) return;
+  if (opening || session || processing || stopped) return;
   invalidateTranslation();
   stopSpeech();
   chooseMode(mode);
-  update({ original: '', translated: '', status: 'ready', translationError: '' });
+  update({ original: '', translated: '', status: 'ready', phase: 'Ready', translationError: '',
+    recognitionResult: 'none', translationResult: 'none' });
   if (!audioAvailable || !connected || state.micPreference === 'iphone') {
-    if (state.micPreference === 'glasses') {
+    if (state.micPreference === 'glasses' || state.provider === 'google-local') {
       update({ mic: 'none' });
-      showError('Glasses microphone is unavailable. Use a Demo button for a sample conversation.');
+      showError('Glasses microphone is unavailable. Connect the glasses and grant audio capture permission.');
       return;
     }
     await showSample(mode, 'Automatic microphone fallback: glasses unavailable; iPhone capture unsupported');
@@ -186,8 +251,8 @@ async function begin(mode) {
   let ended = false;
   captureAbort = abort;
   opening = true;
-  update({ status: 'listening', mic: 'glasses' });
-  notice('Glasses microphone opening. Release with Stop recording; transcription is simulated.');
+  update({ status: 'listening', phase: 'Listening', mic: 'glasses' });
+  notice('Glasses microphone opening. Stop recording to process audio.');
   try {
     const capture = await gm.audio.openRecording({ signal: abort.signal,
       pickupMode: mode === 'listen' ? 'nonWearerFocus' : 'frontFocus',
@@ -199,11 +264,13 @@ async function begin(mode) {
     }
     session = capture;
     captureTimer = setTimeout(() => void stopCapture('timeout'), 11000);
-    notice('Glasses Opus capture active. Stop to translate a simulated transcript with the selected provider.');
+    notice(state.provider === 'google-local'
+      ? 'Glasses Opus capture active. Stop to transcribe and translate with Google Local.'
+      : 'Glasses Opus capture active. Stop for a simulated transcript and translation.');
     if (ended) void stopCapture('duration limit');
   } catch (error) {
     if (token === generation && !stopped) {
-      if (state.micPreference === 'automatic')
+      if (state.micPreference === 'automatic' && state.provider === 'simulation')
         await showSample(mode, `Automatic microphone fallback after capture failure: ${error.message || error}`);
       else {
         update({ mic: 'none' });
@@ -218,10 +285,11 @@ async function begin(mode) {
 function stopSpeech() {
   speech.stop();
   $('playback').textContent = 'Playback: stopped';
-  if (state.status === 'speaking') update({ status: 'translated' });
+  if (state.status === 'speaking') update({ status: 'translated', phase: 'Complete' });
 }
 
 async function speak() {
+  if (processing) return;
   if (!state.translated || state.mode !== 'respond') return;
   if (opening || session) await stopCapture('before playback');
   if (opening || session) return;
@@ -229,11 +297,12 @@ async function speak() {
   try {
     speech.speak(state.translated, language.speech, Number($('volume').value) / 100, (status) => {
       $('playback').textContent = `Playback: ${status}`;
-      update({ status: status === 'speaking' ? 'speaking' : status.startsWith('error') ? 'error' : 'translated' });
+      update({ status: status === 'speaking' ? 'speaking' : status.startsWith('error') ? 'error' : 'translated',
+        phase: status === 'speaking' ? 'Speaking' : status.startsWith('error') ? 'Error' : 'Complete' });
     });
     if (!speech.available) notice('Simulated playback only. This WebView has no speechSynthesis output.');
   } catch (error) {
-    update({ status: 'error' });
+    update({ status: 'error', phase: 'Error' });
     notice(`Speech playback failed: ${error.message || error}`);
   }
 }
@@ -253,7 +322,7 @@ function handleMessage(message) {
   if (command.action === ACTION.toggle) {
     if (opening || session) void stopCapture('glasses button');
     else void begin(state.mode);
-  } else if (command.action === ACTION.switchMode && !opening && !session) {
+  } else if (command.action === ACTION.switchMode && !opening && !session && !processing) {
     chooseMode(state.mode === 'listen' ? 'respond' : 'listen');
     void savePreferences();
   } else if (command.action === ACTION.replay) void speak();
@@ -269,20 +338,24 @@ function bindUi() {
     }
   }
   for (const id of ['source', 'target']) $(id).addEventListener('change', () => {
+    if (opening || session || processing) { render(); return; }
     const source = $('source').value;
     const target = $('target').value;
     if (!validPair(source, target)) {
       render(); notice('Source and target must be different languages.'); return;
     }
     invalidateTranslation();
-    update({ source, target, status: 'ready', original: '', translated: '', translationError: '' }); void savePreferences();
+    update({ source, target, status: 'ready', phase: 'Ready', original: '', translated: '',
+      recognitionResult: 'none', translationResult: 'none', translationError: '' }); void savePreferences();
   });
   $('swap').addEventListener('click', swapDirection);
   $('provider').addEventListener('change', () => {
+    if (opening || session || processing) { render(); return; }
     const provider = $('provider').value;
     if (!['simulation', 'google-local'].includes(provider)) { render(); return; }
     invalidateTranslation(); stopSpeech();
-    update({ provider, status: 'ready', original: '', translated: '', translationError: '' });
+    update({ provider, status: 'ready', phase: 'Ready', original: '', translated: '',
+      recognitionResult: 'none', translationResult: 'none', translationError: '' });
     notice(provider === 'google-local'
       ? 'Google Local selected. Start the backend on this Mac before translating.'
       : 'Simulation selected. No cloud translation request will be sent.');
@@ -295,8 +368,14 @@ function bindUi() {
   $('listen').addEventListener('click', () => void begin('listen'));
   $('respond').addEventListener('click', () => void begin('respond'));
   $('stop').addEventListener('click', () => void stopCapture());
-  $('demo-listen').addEventListener('click', () => { invalidateTranslation(); chooseMode('listen'); void showSample('listen'); });
-  $('demo-respond').addEventListener('click', () => { invalidateTranslation(); chooseMode('respond'); void showSample('respond'); });
+  $('demo-listen').addEventListener('click', () => {
+    if (processing || opening || session) return;
+    invalidateTranslation(); chooseMode('listen'); void showSample('listen');
+  });
+  $('demo-respond').addEventListener('click', () => {
+    if (processing || opening || session) return;
+    invalidateTranslation(); chooseMode('respond'); void showSample('respond');
+  });
   $('speak').addEventListener('click', () => void speak());
   $('repeat').addEventListener('click', () => void speak());
   $('stop-speech').addEventListener('click', stopSpeech);
@@ -316,6 +395,13 @@ async function initialize() {
       if (!connected) {
         lastControlSequence = null;
         stateSync.reset();
+        if (processing && state.mic === 'glasses') {
+          invalidateTranslation();
+          update({ status: 'error', phase: 'Error', translated: '',
+            recognitionResult: state.recognitionResult === 'google' ? 'google' : 'error',
+            translationResult: state.recognitionResult === 'google' ? 'error' : 'none',
+            translationError: 'Glasses disconnected. Audio processing was cancelled.' });
+        }
         if (opening || session) void stopCapture('device disconnected');
         notice('Glasses disconnected. Phone demo remains available.');
       } else sendState(true);
@@ -331,7 +417,7 @@ async function initialize() {
       if (['suspended', 'stopped', 'failed'].includes(next)) {
         if (translationAbort) {
           invalidateTranslation();
-          Object.assign(state, { status: 'ready', translated: '', translationError: '' });
+          Object.assign(state, { status: 'ready', phase: 'Ready', translated: '', translationError: '' });
           render();
         }
         captureAbort?.abort();
@@ -361,7 +447,7 @@ async function initialize() {
     } catch { connected = false; }
     render(); sendState(true);
     notice(audioAvailable && connected
-      ? 'Glasses Opus capture available. Recognition uses labeled samples; translation uses the selected provider.'
+      ? 'Glasses Opus capture available. Google Local transcribes recordings; Simulation uses labeled samples.'
       : 'Glasses capture unavailable. Demo buttons recognize sample text and use the selected translation provider.');
   } catch (error) {
     notice(`MemoMind Bridge unavailable: ${error.message || error}. Demo conversations remain available.`);

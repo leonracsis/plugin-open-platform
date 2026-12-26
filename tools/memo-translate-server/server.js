@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSpeechClient, MAX_TRANSCRIBE_BODY_BYTES, parseTranscription } from './transcribe.js';
 
 const GOOGLE_URL = 'https://translation.googleapis.com/language/translate/v2';
 const LANGUAGE_CODES = Object.freeze({
@@ -43,12 +44,12 @@ function json(response, status, body, headers = {}) {
   response.end(encoded);
 }
 
-async function readJson(request) {
+async function readJson(request, maxBytes = MAX_BODY_BYTES) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       const error = new Error('Request body too large');
       error.status = 413;
       throw error;
@@ -75,7 +76,7 @@ function validPayload(value) {
     value.source !== value.target;
 }
 
-export function createQuota(file, now = () => new Date()) {
+export function createQuota(file, now = () => new Date(), dailyLimit = DAILY_LIMIT) {
   return {
     reserve() {
       const day = now().toISOString().slice(0, 10);
@@ -83,14 +84,14 @@ export function createQuota(file, now = () => new Date()) {
       try {
         const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (typeof saved.day !== 'string' || !Number.isInteger(saved.count) ||
-            saved.count < 0 || saved.count > DAILY_LIMIT) {
+            saved.count < 0 || saved.count > dailyLimit) {
           throw new Error('Invalid quota state');
         }
         if (saved.day === day) state = saved;
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }
-      if (state.count >= DAILY_LIMIT) return false;
+      if (state.count >= dailyLimit) return false;
       state.count += 1;
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -114,8 +115,10 @@ export function createServer({
   diagnosticLog = process.env.MEMO_TRANSLATE_DIAGNOSTICS === '1'
     ? (record) => process.stdout.write(`[MemoTranslate CORS] ${JSON.stringify(record)}\n`) : null,
   quota = createQuota(path.join(directory, '.data', 'quota.json')),
+  transcriptionQuota = createQuota(path.join(directory, '.data', 'transcription-quota.json'), () => new Date(), 30),
   fetchImpl = globalThis.fetch,
   timeoutMs = 8000,
+  speechClient = createSpeechClient({ fetchImpl, timeoutMs }),
 } = {}) {
   if (!apiKey || typeof apiKey !== 'string') throw new Error('GOOGLE_TRANSLATE_API_KEY is required');
   const origins = new Set(allowedOrigins);
@@ -123,7 +126,7 @@ export function createServer({
     const origin = request.headers.origin;
     const allowed = origin === undefined || origins.has(origin) ||
       (allowDesktopStudioOrigin && isDesktopStudioOrigin(origin));
-    if (diagnosticLog && request.url === '/translate') {
+    if (diagnosticLog && (request.url === '/translate' || request.url === '/transcribe')) {
       diagnosticLog({ method: request.method, origin: safeOriginForLog(origin),
         cors: allowed ? 'allowed' : 'denied' });
     }
@@ -135,7 +138,7 @@ export function createServer({
       'Access-Control-Allow-Origin': origin,
       'Vary': 'Origin',
     };
-    if (request.url !== '/translate') {
+    if (request.url !== '/translate' && request.url !== '/transcribe') {
       json(response, 404, { error: 'Not found' }, cors);
       return;
     }
@@ -159,9 +162,32 @@ export function createServer({
     }
     let payload;
     try {
-      payload = await readJson(request);
+      payload = await readJson(request, request.url === '/transcribe' ? MAX_TRANSCRIBE_BODY_BYTES : MAX_BODY_BYTES);
     } catch (error) {
       json(response, error.status ?? 400, { error: error.status === 413 ? 'Request body too large' : 'Invalid JSON' }, cors);
+      return;
+    }
+    if (request.url === '/transcribe') {
+      let recording;
+      try { recording = parseTranscription(payload); }
+      catch (error) { json(response, error.status ?? 400, { error: error.message }, cors); return; }
+      try {
+        if (!transcriptionQuota.reserve()) {
+          json(response, 429, { error: 'Daily transcription limit reached' }, cors);
+          return;
+        }
+      } catch {
+        json(response, 503, { error: 'Transcription quota unavailable' }, cors);
+        return;
+      }
+      try {
+        const transcript = await speechClient(recording);
+        json(response, 200, { transcript }, cors);
+      } catch (error) {
+        const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+        json(response, timedOut ? 504 : error?.status ?? 502,
+          { error: timedOut ? 'Speech provider timed out' : error?.status ? error.message : 'Speech provider unavailable' }, cors);
+      }
       return;
     }
     if (!validPayload(payload)) {

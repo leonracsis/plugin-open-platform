@@ -5,8 +5,9 @@
 #define CONTROL_CHANNEL 19811U
 #define ACK_CHANNEL 19812U
 #define VERSION 1U
+#define STATE_VERSION 2U
 #define TEXT_LIMIT 180U
-#define MAX_PACKET (9U + 2U * TEXT_LIMIT)
+#define MAX_PACKET (13U + 2U * TEXT_LIMIT)
 #define MARGIN 16
 
 typedef struct {
@@ -25,6 +26,8 @@ typedef struct {
     uint16_t scroll_offset;
     uint16_t text_width;
     uint8_t mode, status, mic, source, target;
+    uint8_t provider, recognition_result, translation_result, phase, state_version;
+    uint8_t rendered_recognition, rendered_translation;
     uint8_t last_state_sequence;
     uint32_t last_state_hash;
     uint8_t control_sequence;
@@ -42,7 +45,18 @@ static example_call_ui_t call_ui;
 static const char *const codes[8] = {"en", "es", "fr", "nl", "fil", "pt", "zh", "ja"};
 static const char *const mic_names[4] = {"None", "Glasses", "iPhone", "Sample"};
 static const char *const status_names[6] = {
-    "Ready", "Listening", "Translating", "Translated sample", "Speaking", "Error"
+    "Ready", "Listening", "Translating", "Complete", "Speaking", "Error"
+};
+static const char *const phase_names[8] = {
+    "Ready", "Listening", "Processing audio", "Transcribing", "Translating", "Complete", "Error", "Speaking"
+};
+static const char *const recognition_captions[4] = {
+    "Recognition: Pending", "Recognition: Simulated",
+    "Recognition: Google Speech-to-Text", "Recognition: Error"
+};
+static const char *const translation_captions[4] = {
+    "Translation: Pending", "Translation: Simulated",
+    "Translation: Google Translate", "Translation: Error"
 };
 
 static void append(char **end, const char *source)
@@ -146,7 +160,13 @@ static void render(void)
 {
     char line[64];
     char *end = line;
+    uint8_t recognition = s.recognition_result;
+    uint8_t translation = s.translation_result;
     if (call_ui.active || s.screen == NULL) { s.redraw = true; return; }
+    if (s.provider == 0U) {
+        if (recognition == 0U) recognition = 1U;
+        if (translation == 0U) translation = 1U;
+    }
     line[0] = 0;
     append(&end, s.mode == 0U ? "LISTEN  " : "RESPOND  ");
     append(&end, codes[s.source]); append(&end, " > "); append(&end, codes[s.target]);
@@ -154,12 +174,20 @@ static void render(void)
     line[0] = 0; end = line;
     append(&end, "Mic: "); append(&end, mic_names[s.mic]);
     s.ui->label_set_text(s.microphone, line);
-    s.ui->label_set_text(s.original_caption, "ORIGINAL · SAMPLE RECOGNITION");
+    if (s.rendered_recognition != recognition) {
+        s.ui->label_set_text(s.original_caption, recognition_captions[recognition]);
+        s.rendered_recognition = recognition;
+    }
     s.ui->label_set_text(s.original_label, s.original[0] != 0 ? s.original : "Waiting for speech…");
-    s.ui->label_set_text(s.translation_caption, "TRANSLATION · SAMPLE ENGINE");
+    if (s.rendered_translation != translation) {
+        s.ui->label_set_text(s.translation_caption, translation_captions[translation]);
+        s.rendered_translation = translation;
+    }
     s.ui->label_set_text(s.translation_label,
                          s.translated[0] != 0 ? s.translated + s.scroll_offset : "Waiting for translation…");
-    s.ui->label_set_text(s.footer, s.connected ? status_names[s.status] : "Phone disconnected · sample view");
+    s.ui->label_set_text(s.footer, s.connected ?
+        (s.state_version == STATE_VERSION ? phase_names[s.phase] : status_names[s.status]) :
+        "Phone disconnected");
     s.redraw = false;
 }
 
@@ -171,20 +199,32 @@ static void send_ack(uint8_t sequence, uint8_t kind, uint8_t result)
 
 static bool receive_state(const uint8_t *data, uint32_t length)
 {
+    uint32_t header;
     uint32_t original_length;
     uint32_t translation_length;
     uint32_t hash;
     uint8_t sequence = data != NULL && length >= 2U ? data[1] : 0U;
-    if (data == NULL || length < 9U || length > MAX_PACKET || data[0] != VERSION ||
+    if (data == NULL || length < 9U || length > MAX_PACKET ||
+        (data[0] != VERSION && data[0] != STATE_VERSION) ||
         data[2] > 1U || data[3] > 5U || data[4] > 3U ||
         data[5] >= 8U || data[6] >= 8U || data[5] == data[6]) {
         send_ack(sequence, 0U, 1U); return true;
     }
-    original_length = data[7]; translation_length = data[8];
+    header = data[0] == STATE_VERSION ? 13U : 9U;
+    if (length < header || (header == 13U &&
+        (data[7] > 1U || data[8] > 3U || data[9] > 3U || data[10] > 7U ||
+         (data[7] == 0U && (data[8] == 2U || data[9] == 2U))))) {
+        send_ack(sequence, 0U, 1U); return true;
+    }
+    original_length = data[header - 2U]; translation_length = data[header - 1U];
     if (original_length > TEXT_LIMIT || translation_length > TEXT_LIMIT ||
-        length != 9U + original_length + translation_length ||
-        !valid_utf8(data + 9U, original_length) ||
-        !valid_utf8(data + 9U + original_length, translation_length)) {
+        (header == 13U &&
+         ((data[8] == 2U && original_length == 0U) ||
+          (data[9] == 2U && (translation_length == 0U ||
+           (data[8] != 1U && data[8] != 2U))))) ||
+        length != header + original_length + translation_length ||
+        !valid_utf8(data + header, original_length) ||
+        !valid_utf8(data + header + original_length, translation_length)) {
         send_ack(sequence, 0U, 1U); return true;
     }
     hash = packet_hash(data, length);
@@ -192,8 +232,19 @@ static bool receive_state(const uint8_t *data, uint32_t length)
         s.last_state_hash != hash) {
         s.mode = data[2]; s.status = data[3]; s.mic = data[4];
         s.source = data[5]; s.target = data[6];
-        copy_text(s.original, data + 9U, (uint8_t)original_length);
-        copy_text(s.translated, data + 9U + original_length, (uint8_t)translation_length);
+        s.state_version = data[0];
+        if (header == 13U) {
+            s.provider = data[7]; s.recognition_result = data[8];
+            s.translation_result = data[9]; s.phase = data[10];
+        } else {
+            s.provider = 0U;
+            s.recognition_result = original_length != 0U ? 1U : 0U;
+            s.translation_result = translation_length != 0U ? 1U : 0U;
+            if (s.status == 5U) s.translation_result = 3U;
+            s.phase = 0U;
+        }
+        copy_text(s.original, data + header, (uint8_t)original_length);
+        copy_text(s.translated, data + header + original_length, (uint8_t)translation_length);
         s.scroll_offset = 0U;
         s.last_state_sequence = sequence;
         s.last_state_hash = hash;
@@ -293,6 +344,9 @@ static gm_plugin_result_t on_start(void *context)
         s.original_label == NULL || s.translation_caption == NULL ||
         s.translation_label == NULL || s.footer == NULL) goto no_memory;
     s.mode = 0U; s.status = 0U; s.mic = 0U; s.source = 1U; s.target = 0U;
+    s.provider = 0U; s.recognition_result = 0U; s.translation_result = 0U;
+    s.phase = 0U; s.state_version = VERSION;
+    s.rendered_recognition = 255U; s.rendered_translation = 255U;
     s.original[0] = 0; s.translated[0] = 0;
     s.state_seen = false; s.pending = false; s.scroll_offset = 0U;
     s.connected = true; s.redraw = true;
