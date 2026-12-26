@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:8765; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>MemoTranslate</title>
   <link rel="stylesheet" href="./style.css">
 </head>
@@ -14,6 +14,7 @@
       <label>Source language<select id="source"></select></label>
       <button id="swap" type="button">⇄ Swap direction</button>
       <label>Target language<select id="target"></select></label>
+      <label class="wide">Translation provider<select id="provider"><option value="simulation">Simulation</option><option value="google-local">Google Local</option></select></label>
       <label>Microphone<select id="mic"><option value="automatic">Automatic</option><option value="glasses">Glasses microphone</option><option value="iphone" disabled>iPhone microphone — unsupported by this SDK</option></select></label>
     </section>
     <section class="actions">
@@ -30,8 +31,9 @@
       <p id="translation">Translation: sample engine ready</p>
       <p id="playback">Playback: idle</p>
       <p id="notice" role="status">Checking MemoMind capabilities…</p>
+      <p id="translation-error" role="alert"></p>
       <h2>Original <small>simulated recognition</small></h2><p id="original">—</p>
-      <h2>Translation <small>simulated translation</small></h2><p id="translated">—</p>
+      <h2>Translation <small id="translation-kind">simulated translation</small></h2><p id="translated">—</p>
     </section>
     <section class="actions">
       <button id="speak" type="button">Speak translation</button>

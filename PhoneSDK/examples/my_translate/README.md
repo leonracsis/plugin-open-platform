@@ -1,42 +1,56 @@
-# MemoTranslate 1.0 prototype
+# MemoTranslate 1.1.1 prototype
 
 This is a paired Studio prototype. The phone plugin owns language preferences,
-sample recognition and translation, glasses Opus capture, and optional WebView
-speech synthesis. The Glass plugin renders the subtitle snapshot and sends
-button requests. No cloud calls, credentials, or live transcription are used.
+sample recognition, selectable translation, glasses Opus capture, and optional
+WebView speech synthesis. The Glass plugin renders the subtitle snapshot and
+sends button requests. Google Local calls the Mac backend; Simulation keeps
+the existing sample translations. Neither provider performs live transcription.
 
 ## Run
 
-From the repository root:
+From the repository root, package this phone plugin without rebuilding other examples:
 
 ```sh
-.venv/bin/python build.py glass
-.venv/bin/python build.py web
+cd PhoneSDK && npm run pack:plugin -- examples/my_translate dist/my_translate-1.1.1.mmpkg
 ```
 
-In Desktop Studio, import this repository workspace and refresh both catalogs.
+Start `tools/memo-translate-server/` with `GOOGLE_TRANSLATE_API_KEY` set before
+selecting Google Local. In Desktop Studio, import this repository workspace and
+refresh both catalogs.
 Select **MemoTranslate** on the phone. Verify it automatically selects
 **MemoTranslate Subtitles** on Glass, then run the pair. If automatic selection
 does not occur, inspect the manifests and generated packages before selecting
 the Glass plugin manually. Use **Demo incoming speech** and **Demo outgoing
-speech** to see both subtitle directions without microphone permission. Change
-languages, swap direction, and exercise single/double/triple/long button input.
+speech** to see both subtitle directions without microphone permission. Choose
+**Simulation** for sample translations or **Google Local** for real translation
+of the sample recognition text. Change languages, swap direction, and exercise
+single/double/triple/long button input.
 Accessory up/down/page/scroll controls move the translated subtitle by one
 wrapped line. The phone always displays full sample text.
 
-Built packages are `PhoneSDK/dist/my_translate-1.0.0.mmpkg` and
+Built packages are `PhoneSDK/dist/my_translate-1.1.1.mmpkg` and
 `GlassSDK/build-host/.build/my_translate/my_translate.gmp`, with matching
 `.review.json` and `.review-source.enc` beside the GMP.
 
 ## What is simulated
 
-The sample engine supports English, Spanish, French, Dutch, Filipino,
+The sample recognition engine supports English, Spanish, French, Dutch, Filipino,
 Portuguese, Mandarin Chinese, and Japanese. Each mode has a complete sample
 conversation in each language. Source and target must differ. Glasses capture
 uses the SDK's unified Opus recording contract when the Host advertises it,
 but the Opus bytes are **not** transcribed; after a successful recording the
-sample recognizer generates a clearly labeled phrase. No paid provider is
-contacted. The iPhone microphone option is disabled because this SDK only
+sample recognizer generates a clearly labeled phrase. Simulation translates
+with another sample phrase; Google Local sends the recognized sample text,
+selected source, and selected target to `http://127.0.0.1:8765/translate`.
+The API key remains only on the Mac backend. Google Local failures are shown
+as persistent phone errors and do not silently switch to Simulation. The optional `network`
+permission lets Simulation remain usable if network access is denied. The
+backend CORS policy permits Desktop Studio's dynamic loopback origin and
+Browser Studio's default `http://127.0.0.1:4173` origin. On request failure,
+the phone console logs only the WebView origin and failure category or HTTP
+status. A packaged plugin running on an
+iPhone cannot reach a Mac service through the iPhone's own `127.0.0.1`.
+The iPhone microphone option is disabled because this SDK only
 exposes glasses capture. Automatic mode uses a labeled sample when glasses
 capture is unavailable, and reports the fallback.
 
@@ -69,10 +83,8 @@ supersedes an older pending state; reconnection forces a fresh snapshot.
 ## Extension points
 
 `engines.js` defines separate recognition, translation, and synthesis
-adapters. A future secure companion backend can handle Google Speech-to-Text,
-Translation, and optional Text-to-Speech. Map `languages.js` language IDs to
-provider codes there. Keep provider credentials on that backend; introduce
-network permissions and requests only after verifying the runtime and
-authentication design. Real iPhone microphone capture requires a supported
+adapters. A future secure companion could also handle Google Speech-to-Text
+and optional Text-to-Speech. Keep provider credentials on the backend. Real
+iPhone microphone capture requires a supported
 MemoMind runtime API or verified WebView capability. Continuous listening is
 outside this version.

@@ -1,7 +1,7 @@
 {
   "id": "com.example.memotranslate.phone",
   "name": "MemoTranslate",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "entry": "index.html",
   "bridgeVersion": "2.0",
   "schemaVersion": 2,
@@ -12,7 +12,8 @@
     { "name": "device.events", "required": false, "scope": { "types": ["connection"] } },
     { "name": "device.messaging", "required": false, "scope": { "channels": [19810, 19811, 19812] } },
     { "name": "audio.capture", "required": false },
-    { "name": "audio.playback", "required": false }
+    { "name": "audio.playback", "required": false },
+    { "name": "network", "required": false, "reason": "Connect to the optional Google Local translation backend on this Mac" }
   ],
   "deviceRequirements": {
     "requiredPluginId": "com.example.memotranslate",

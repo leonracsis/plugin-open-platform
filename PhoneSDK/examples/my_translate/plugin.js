@@ -1,22 +1,25 @@
 import { createGMPlugin } from './vendor/gm-plugin-web-sdk.esm.js';
 import { LANGUAGES, validPair } from './languages.js';
-import { createSpeechEngine, simulatedRecognition, simulatedTranslation } from './engines.js';
+import { createGoogleLocalTranslation, createSpeechEngine,
+  simulatedRecognition, simulatedTranslation } from './engines.js';
 import { ACK_CHANNEL, ACTION, STATE_CHANNEL,
   decodeAck, decodeControl, encodeAck, encodeState } from './protocol.js';
 import { createStateSync } from './state-sync.js';
 
 const gm = createGMPlugin();
 const speech = createSpeechEngine();
+const googleLocalTranslation = createGoogleLocalTranslation();
 const $ = (id) => document.getElementById(id);
 const storageKey = 'memo-translate-preferences-v1';
-const state = { source: 'es', target: 'en', mode: 'listen', micPreference: 'automatic',
-  mic: 'none', status: 'ready', original: '', translated: '' };
+const state = { source: 'es', target: 'en', mode: 'listen', provider: 'simulation', micPreference: 'automatic',
+  mic: 'none', status: 'ready', original: '', translated: '', translationError: '' };
 let bridgeReady = false;
 let connected = false;
 let audioAvailable = false;
 let opening = false;
 let session = null;
 let captureAbort = null;
+let translationAbort = null;
 let captureTimer = 0;
 let generation = 0;
 let lastControlSequence = null;
@@ -37,10 +40,14 @@ function render() {
   $('source').value = state.source;
   $('target').value = state.target;
   $('mic').value = state.micPreference;
+  $('provider').value = state.provider;
   $('mode').textContent = `Mode: ${state.mode === 'listen' ? 'Listen' : 'Respond'}`;
   $('active-mic').textContent = `Active microphone: ${state.mic}`;
   $('recording').textContent = `Recording: ${opening ? 'opening' : session ? 'capturing Opus' : 'idle'}`;
-  $('translation').textContent = `Translation: ${state.status === 'translating' ? 'working' : 'simulated sample engine'}`;
+  $('translation').textContent = `Translation: ${state.status === 'translating' ? 'working' :
+    state.provider === 'google-local' ? 'Google Local' : 'simulated sample engine'}`;
+  $('translation-kind').textContent = state.provider === 'google-local' ? 'Google Local' : 'simulated translation';
+  $('translation-error').textContent = state.translationError;
   $('original').textContent = state.original || '—';
   $('translated').textContent = state.translated || '—';
   $('speak').disabled = $('repeat').disabled = !state.translated || state.mode !== 'respond' || state.status === 'error';
@@ -50,6 +57,7 @@ function render() {
   $('swap').disabled = opening || Boolean(session);
   $('source').disabled = $('target').disabled = opening || Boolean(session);
   $('mic').disabled = opening || Boolean(session);
+  $('provider').disabled = opening || Boolean(session);
 }
 
 function sendState(force = false) {
@@ -64,46 +72,67 @@ function update(next = {}) {
 }
 
 function showError(message) {
-  update({ status: 'error', translated: message });
+  update({ status: 'error', translated: message, translationError: '' });
   notice(message);
+}
+
+function invalidateTranslation() {
+  generation += 1;
+  translationAbort?.abort();
+  translationAbort = null;
 }
 
 async function savePreferences() {
   if (!bridgeReady) return;
   try {
     await gm.storage.set(storageKey, { source: state.source, target: state.target,
-      micPreference: state.micPreference, volume: Number($('volume').value) });
+      provider: state.provider, micPreference: state.micPreference,
+      volume: Number($('volume').value) });
   } catch { notice('Storage unavailable; language preferences will last only for this page.'); }
 }
 
 function swapDirection() {
   if (opening || session) return;
-  update({ source: state.target, target: state.source });
+  invalidateTranslation();
+  update({ source: state.target, target: state.source, status: 'ready', original: '', translated: '', translationError: '' });
   void savePreferences();
 }
 
 function chooseMode(mode) {
   if (mode !== state.mode) {
-    update({ mode, source: state.target, target: state.source });
+    invalidateTranslation();
+    update({ mode, source: state.target, target: state.source,
+      status: 'ready', original: '', translated: '', translationError: '' });
     void savePreferences();
   }
 }
 
 async function showSample(mode, reason = 'Demo sample', mic = 'simulated') {
   const token = generation;
-  update({ status: 'translating', mic });
+  const { source, target, provider } = state;
+  const abort = new AbortController();
+  translationAbort = abort;
+  update({ status: 'translating', mic, translated: '', translationError: '' });
   try {
-    const recognized = await simulatedRecognition.recognize({ mode, source: state.source });
+    const recognized = await simulatedRecognition.recognize({ mode, source });
     if (token !== generation || stopped) return;
     update({ original: recognized.text });
-    const translated = await simulatedTranslation.translate({ mode,
-      source: state.source, target: state.target });
+    const translated = provider === 'google-local'
+      ? await googleLocalTranslation.translate({ text: recognized.text, source, target, signal: abort.signal })
+      : await simulatedTranslation.translate({ mode, source, target });
     if (token !== generation || stopped) return;
     update({ translated: translated.text, status: 'translated' });
-    notice(`${reason}. Recognition and translation are simulated; no cloud service was called.`);
+    notice(provider === 'google-local'
+      ? `${reason}. Recognition is simulated; Google Local translated the sample text.`
+      : `${reason}. Recognition and translation are simulated; no cloud service was called.`);
   } catch (error) {
-    showError(error.message || String(error));
-  }
+    if (token !== generation || stopped) return;
+    const message = error.message || String(error);
+    if (provider === 'google-local') {
+      update({ status: 'error', translated: '', translationError: message });
+      notice(message);
+    } else showError(message);
+  } finally { if (translationAbort === abort) translationAbort = null; }
 }
 
 async function stopCapture(reason = 'user') {
@@ -139,10 +168,10 @@ async function stopCapture(reason = 'user') {
 
 async function begin(mode) {
   if (opening || session || stopped) return;
+  invalidateTranslation();
   stopSpeech();
   chooseMode(mode);
-  generation += 1;
-  update({ original: '', translated: '', status: 'ready' });
+  update({ original: '', translated: '', status: 'ready', translationError: '' });
   if (!audioAvailable || !connected || state.micPreference === 'iphone') {
     if (state.micPreference === 'glasses') {
       update({ mic: 'none' });
@@ -170,7 +199,7 @@ async function begin(mode) {
     }
     session = capture;
     captureTimer = setTimeout(() => void stopCapture('timeout'), 11000);
-    notice('Glasses Opus capture active. Stop to show a simulated translation.');
+    notice('Glasses Opus capture active. Stop to translate a simulated transcript with the selected provider.');
     if (ended) void stopCapture('duration limit');
   } catch (error) {
     if (token === generation && !stopped) {
@@ -245,9 +274,20 @@ function bindUi() {
     if (!validPair(source, target)) {
       render(); notice('Source and target must be different languages.'); return;
     }
-    update({ source, target }); void savePreferences();
+    invalidateTranslation();
+    update({ source, target, status: 'ready', original: '', translated: '', translationError: '' }); void savePreferences();
   });
   $('swap').addEventListener('click', swapDirection);
+  $('provider').addEventListener('change', () => {
+    const provider = $('provider').value;
+    if (!['simulation', 'google-local'].includes(provider)) { render(); return; }
+    invalidateTranslation(); stopSpeech();
+    update({ provider, status: 'ready', original: '', translated: '', translationError: '' });
+    notice(provider === 'google-local'
+      ? 'Google Local selected. Start the backend on this Mac before translating.'
+      : 'Simulation selected. No cloud translation request will be sent.');
+    void savePreferences();
+  });
   $('mic').addEventListener('change', () => {
     state.micPreference = $('mic').value;
     render(); void savePreferences();
@@ -255,8 +295,8 @@ function bindUi() {
   $('listen').addEventListener('click', () => void begin('listen'));
   $('respond').addEventListener('click', () => void begin('respond'));
   $('stop').addEventListener('click', () => void stopCapture());
-  $('demo-listen').addEventListener('click', () => { chooseMode('listen'); generation += 1; void showSample('listen'); });
-  $('demo-respond').addEventListener('click', () => { chooseMode('respond'); generation += 1; void showSample('respond'); });
+  $('demo-listen').addEventListener('click', () => { invalidateTranslation(); chooseMode('listen'); void showSample('listen'); });
+  $('demo-respond').addEventListener('click', () => { invalidateTranslation(); chooseMode('respond'); void showSample('respond'); });
   $('speak').addEventListener('click', () => void speak());
   $('repeat').addEventListener('click', () => void speak());
   $('stop-speech').addEventListener('click', stopSpeech);
@@ -289,6 +329,11 @@ async function initialize() {
     });
     offLifecycle = gm.on('runtime.lifecycleChanged', ({ state: next }) => {
       if (['suspended', 'stopped', 'failed'].includes(next)) {
+        if (translationAbort) {
+          invalidateTranslation();
+          Object.assign(state, { status: 'ready', translated: '', translationError: '' });
+          render();
+        }
         captureAbort?.abort();
         if (session) void stopCapture('runtime stopped');
         stopSpeech(); stateSync.reset();
@@ -298,6 +343,7 @@ async function initialize() {
       const saved = (await gm.storage.get(storageKey)).value;
       if (saved && validPair(saved.source, saved.target)) {
         state.source = saved.source; state.target = saved.target;
+        state.provider = saved.provider === 'google-local' ? 'google-local' : 'simulation';
         state.micPreference = ['automatic', 'glasses'].includes(saved.micPreference)
           ? saved.micPreference : 'automatic';
         if (Number.isInteger(saved.volume) && saved.volume >= 0 && saved.volume <= 100)
@@ -315,15 +361,15 @@ async function initialize() {
     } catch { connected = false; }
     render(); sendState(true);
     notice(audioAvailable && connected
-      ? 'Glasses Opus capture available. Recognition and translation still use labeled samples.'
-      : 'Glasses capture unavailable. Demo buttons use labeled simulated conversations.');
+      ? 'Glasses Opus capture available. Recognition uses labeled samples; translation uses the selected provider.'
+      : 'Glasses capture unavailable. Demo buttons recognize sample text and use the selected translation provider.');
   } catch (error) {
     notice(`MemoMind Bridge unavailable: ${error.message || error}. Demo conversations remain available.`);
   }
 }
 
 window.addEventListener('pagehide', () => {
-  stopped = true; generation += 1; clearTimeout(captureTimer); stateSync.close();
+  stopped = true; invalidateTranslation(); clearTimeout(captureTimer); stateSync.close();
   captureAbort?.abort(); if (session) void session.stop().catch(() => {});
   speech.stop(); offMessage?.(); offConnection?.(); offCapture?.(); offLifecycle?.();
 });
