@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>MemoTranslate</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header><p class="eyebrow">MEMOMIND · STUDIO PROTOTYPE</p><h1>MemoTranslate</h1><p>Push to talk · sample translation</p></header>
+    <section class="settings">
+      <label>Source language<select id="source"></select></label>
+      <button id="swap" type="button">⇄ Swap direction</button>
+      <label>Target language<select id="target"></select></label>
+      <label>Microphone<select id="mic"><option value="automatic">Automatic</option><option value="glasses">Glasses microphone</option><option value="iphone" disabled>iPhone microphone — unsupported by this SDK</option></select></label>
+    </section>
+    <section class="actions">
+      <button id="listen" type="button">Listen · push to talk</button>
+      <button id="respond" type="button">Respond · push to talk</button>
+      <button id="stop" type="button">Stop recording</button>
+      <button id="demo-listen" type="button">Demo incoming speech</button>
+      <button id="demo-respond" type="button">Demo outgoing speech</button>
+    </section>
+    <section class="transcript">
+      <p id="mode">Mode: Listen</p>
+      <p id="active-mic">Active microphone: none</p>
+      <p id="recording">Recording: idle</p>
+      <p id="translation">Translation: sample engine ready</p>
+      <p id="playback">Playback: idle</p>
+      <p id="notice" role="status">Checking MemoMind capabilities…</p>
+      <h2>Original <small>simulated recognition</small></h2><p id="original">—</p>
+      <h2>Translation <small>simulated translation</small></h2><p id="translated">—</p>
+    </section>
+    <section class="actions">
+      <button id="speak" type="button">Speak translation</button>
+      <button id="repeat" type="button">Repeat translation</button>
+      <button id="stop-speech" type="button">Stop speaking</button>
+      <label>Volume <input id="volume" type="range" min="0" max="100" value="80"><output id="volume-value">80%</output></label>
+    </section>
+  </main>
+  <script type="module" src="./plugin.js"></script>
+</body>
+</html>

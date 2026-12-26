@@ -1,0 +1,7 @@
+{
+  "id": "com.example.memotranslate",
+  "name": "MemoTranslate Subtitles",
+  "version": 1,
+  "abi_version": 256,
+  "provides": { "protocols": [{ "id": "gm.memo-translate", "version": "1.0" }] }
+}
